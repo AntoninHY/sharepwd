@@ -8,11 +8,12 @@ These files are environment-agnostic templates. All site-specific values (recipi
 
 | File | Target on host | Description |
 |------|----------------|-------------|
-| `sharepwd-health.sh` | `/usr/local/sbin/sharepwd-health.sh` | Daily health report (HTTP, containers, SSL, host metrics), emailed via msmtp + optional Rocket.Chat webhook |
+| `sharepwd-health.sh` | `/usr/local/sbin/sharepwd-health.sh` | Daily health report (HTTP, share-link redirects, containers, SSL, host metrics), emailed via msmtp + optional Rocket.Chat webhook |
+| `check-redirects.sh` | `/usr/local/sbin/sharepwd-check-redirects.sh` | Asserts share links redirect without a port and reach a 200. Run by the health report, and on its own after any frontend deploy |
 | `sharepwd-monitoring.env.example` | `/etc/sharepwd-monitoring.env` | Documented template for the monitoring config sourced by the health script |
 | `logrotate.d/sharepwd` | `/etc/logrotate.d/sharepwd` | Weekly rotation of health, certbot and msmtp logs |
 | `msmtprc.example` | `/etc/msmtprc` | SMTP relay templates (Gmail, Mailgun, Postmark, local relay) |
-| `crontab.example` | root crontab | Cron entries: certbot renew (03:00 UTC) + health check (07:00 UTC) |
+| `crontab.example` | root crontab | Cron entry for the health check (07:00 UTC). Certificate renewal is left to certbot's own systemd timer |
 | `deploy.sh` | — | Idempotent installer for everything above except `msmtprc` |
 
 ## Quick start
@@ -86,11 +87,28 @@ sudo /usr/local/sbin/sharepwd-health.sh
 ## Cron
 
 ```cron
-0 3 * * * certbot renew --webroot -w /var/lib/docker/volumes/deploy_certbot_webroot/_data --deploy-hook "docker exec deploy-nginx-1 nginx -s reload" >> /var/log/certbot-renew.log 2>&1
 0 7 * * * /usr/local/sbin/sharepwd-health.sh >> /var/log/sharepwd-health.log 2>&1
 ```
 
-The certbot `--deploy-hook` reloads nginx in-place after a successful renewal. The renewal config in `/etc/letsencrypt/renewal/<domain>.conf` should also have `renew_hook = docker restart deploy-nginx-1` (or `nginx -s reload`) as a fallback for renewals triggered by certbot's systemd timer rather than this cron line.
+Certificate renewal is deliberately absent from cron. Certbot installs its own
+systemd timer, which runs twice a day, and the renewal config it writes carries
+the nginx reload:
+
+```
+/etc/letsencrypt/renewal/<domain>.conf
+renew_hook = docker exec deploy-nginx-1 nginx -s reload
+```
+
+A `certbot renew` line in cron on top of that timer renews nothing extra and only
+doubles the attempts. Verify the mechanism rather than add to it:
+
+```bash
+systemctl list-timers "certbot*"
+sudo certbot renew --dry-run --no-random-sleep-on-renew
+```
+
+Keep the reload in `renew_hook` rather than in a `--deploy-hook` flag, so it also
+runs for renewals you did not trigger yourself.
 
 ## Adapting to a non-default deployment
 
