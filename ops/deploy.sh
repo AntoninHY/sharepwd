@@ -3,6 +3,7 @@
 #
 # Installs:
 #   /usr/local/sbin/sharepwd-health.sh       (mode 0755)
+#   /usr/local/sbin/sharepwd-check-redirects.sh  (mode 0755)
 #   /etc/logrotate.d/sharepwd                (mode 0644)
 #   /etc/sharepwd-monitoring.env             (mode 0600, only if missing)
 #   root crontab entries                     (deduplicated)
@@ -23,6 +24,9 @@ OPS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "==> Installing /usr/local/sbin/sharepwd-health.sh"
 install -m 0755 -o root -g root "${OPS_DIR}/sharepwd-health.sh" /usr/local/sbin/sharepwd-health.sh
+
+echo "==> Installing /usr/local/sbin/sharepwd-check-redirects.sh"
+install -m 0755 -o root -g root "${OPS_DIR}/check-redirects.sh" /usr/local/sbin/sharepwd-check-redirects.sh
 
 echo "==> Installing /etc/logrotate.d/sharepwd"
 install -m 0644 -o root -g root "${OPS_DIR}/logrotate.d/sharepwd" /etc/logrotate.d/sharepwd

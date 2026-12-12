@@ -81,6 +81,26 @@ case "${HTTP_CODE}" in
         ;;
 esac
 
+# === 1b) Redirect sanity (a share link that redirects to an internal port is
+#         unreachable for the recipient, while / still answers 3xx and looks
+#         healthy — that exact failure went unnoticed for five weeks) ===
+REDIRECT_CHECK=/usr/local/sbin/sharepwd-check-redirects.sh
+if [[ -x "${REDIRECT_CHECK}" ]]; then
+    REDIRECT_OUT=$("${REDIRECT_CHECK}" "https://${SSL_DOMAIN}" 2>&1)
+    if [[ $? -eq 0 ]]; then
+        add_line "[OK]   Redirects: no Location leaks a port"
+    else
+        add_line "[CRIT] Redirects: a Location leaks a port  *** SHARE LINKS BROKEN ***"
+        while IFS= read -r line; do
+            [[ "${line}" == *FAIL* ]] && add_line "         ${line}"
+        done <<< "${REDIRECT_OUT}"
+        set_status "CRIT"
+    fi
+else
+    add_line "[WARN] Redirects: ${REDIRECT_CHECK} missing (run ops/deploy.sh)"
+    set_status "WARN"
+fi
+
 # === 2) System metrics ===
 NUM_CORES=$(nproc 2>/dev/null || echo 1)
 UPTIME_STR=$(uptime -p 2>/dev/null | sed 's/^up //' || echo "?")
