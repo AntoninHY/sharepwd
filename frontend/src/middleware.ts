@@ -3,56 +3,49 @@
 // Copyright (c) 2025-2026 Antonin HILY — CTO, Jizo AI
 
 import createMiddleware from "next-intl/middleware";
-import type { NextRequest } from "next/server";
 import { routing } from "./i18n/navigation";
 
-const intlMiddleware = createMiddleware(routing);
-
 /**
- * Trust X-Forwarded-Host and X-Forwarded-Proto when generating redirects.
+ * Locale routing only. Do NOT post-process the Location header here.
  *
- * When SharePwd is deployed behind a reverse proxy that terminates TLS
- * (nginx, Caddy, Traefik, etc.) on a port different from Next.js's listen
- * port, the next-intl locale middleware constructs absolute redirect URLs
- * using Next.js's internal listen port (e.g. 3000) rather than the public
- * port. The result is unreachable redirects like
- * https://example.com:3000/<locale>/path.
+ * Read this before "fixing" redirects in this file: it has been tried, it
+ * broke production twice, and both failures are reproducible.
  *
- * This wrapper inspects the response: if next-intl returns a 3xx redirect
- * with an absolute Location header, we rewrite the host and protocol to
- * match the X-Forwarded-Host and X-Forwarded-Proto headers from the proxy.
+ * The locale middleware answers a path with no locale prefix (/s/<token>)
+ * with a redirect to the prefixed one (/en/s/<token>), and builds that
+ * Location as an absolute URL derived from the request URL. Inside a
+ * container that URL carries the container's own hostname and the port the
+ * app listens on — http://a1b2c3d4:3000/en/s/<token> — never the public
+ * origin. Next.js then strips that origin on its way out, so what reaches
+ * the client is a relative reference it resolves against the URL it actually
+ * requested. The public scheme, host and port are therefore correct by
+ * construction, and no deployment-specific knowledge belongs in this file.
  *
- * If those headers are absent (no proxy in front), behaviour is unchanged.
+ * Two things must not be done to that Location:
+ *
+ *  - Rewriting its host to the public one, from X-Forwarded-Host. That was
+ *    done between May and December 2026. It made the Location differ from
+ *    the origin Next.js compares against, so Next.js stopped stripping it,
+ *    and the internal port went out to clients as
+ *    https://sharepwd.io:3000/en/s/<token> — unreachable, so every recipient
+ *    of a share link got a timeout. The URL host setter keeps the existing
+ *    port when the value it is given carries none, which is why patching the
+ *    host alone left the port in place.
+ *
+ *  - Replacing it with a relative reference ourselves. Next.js parses the
+ *    Location of a middleware response with new URL() and no base, so a
+ *    relative value raises ERR_INVALID_URL and every page of the site answers
+ *    500.
+ *
+ * Deployments behind a proxy need nothing here. Reverse proxy settings belong
+ * in the proxy: deploy/nginx/nginx.conf forwards the usual X-Forwarded-*
+ * headers and carries a last-resort proxy_redirect that strips the app port
+ * from any Location that still shows it.
+ *
+ * Regression guard: ops/check-redirects.sh, run by the daily health check,
+ * asserts that share links redirect without a port and reach a 200.
  */
-export default function middleware(request: NextRequest) {
-  const response = intlMiddleware(request);
-
-  if (response.status >= 300 && response.status < 400) {
-    const location = response.headers.get("location");
-    if (location && /^https?:\/\//.test(location)) {
-      const forwardedHost = request.headers.get("x-forwarded-host");
-      const forwardedProto = request.headers.get("x-forwarded-proto");
-
-      if (forwardedHost || forwardedProto) {
-        try {
-          const url = new URL(location);
-          if (forwardedProto) {
-            url.protocol = `${forwardedProto}:`;
-          }
-          if (forwardedHost) {
-            // X-Forwarded-Host may include a non-default port (e.g. ":8080")
-            url.host = forwardedHost;
-          }
-          response.headers.set("location", url.toString());
-        } catch {
-          // Invalid URL in Location header: leave it untouched
-        }
-      }
-    }
-  }
-
-  return response;
-}
+export default createMiddleware(routing);
 
 export const config = {
   matcher: ["/((?!_next|v1|analytics|.*\\..*).*)"],

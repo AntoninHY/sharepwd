@@ -81,6 +81,26 @@ case "${HTTP_CODE}" in
         ;;
 esac
 
+# === 1b) Redirect sanity (a share link that redirects to an internal port is
+#         unreachable for the recipient, while / still answers 3xx and looks
+#         healthy — that exact failure went unnoticed for five weeks) ===
+REDIRECT_CHECK=/usr/local/sbin/sharepwd-check-redirects.sh
+if [[ -x "${REDIRECT_CHECK}" ]]; then
+    REDIRECT_OUT=$("${REDIRECT_CHECK}" "https://${SSL_DOMAIN}" 2>&1)
+    if [[ $? -eq 0 ]]; then
+        add_line "[OK]   Redirects: no Location leaks a port"
+    else
+        add_line "[CRIT] Redirects: a Location leaks a port  *** SHARE LINKS BROKEN ***"
+        while IFS= read -r line; do
+            [[ "${line}" == *FAIL* ]] && add_line "         ${line}"
+        done <<< "${REDIRECT_OUT}"
+        set_status "CRIT"
+    fi
+else
+    add_line "[WARN] Redirects: ${REDIRECT_CHECK} missing (run ops/deploy.sh)"
+    set_status "WARN"
+fi
+
 # === 2) System metrics ===
 NUM_CORES=$(nproc 2>/dev/null || echo 1)
 UPTIME_STR=$(uptime -p 2>/dev/null | sed 's/^up //' || echo "?")
@@ -215,6 +235,46 @@ if (( ${SEC_UPDATES:-0} > 0 )); then
     add_line "[WARN] Security updates: ${SEC_UPDATES} pending"; set_status "WARN"
 else
     add_line "[OK]   Security updates: none pending"
+fi
+
+# === 8b) Pending reboot ===
+if [[ -f /var/run/reboot-required ]]; then
+    REBOOT_PKGS=$(tr '\n' ' ' < /var/run/reboot-required.pkgs 2>/dev/null)
+    add_line "[WARN] Reboot required (${REBOOT_PKGS:-unknown})"; set_status "WARN"
+else
+    add_line "[OK]   Reboot: not required"
+fi
+
+# === 8c) Pending package updates (all pockets, not just -security) ===
+ALL_UPDATES=$(apt list --upgradable 2>/dev/null | grep -c upgradable || true)
+ALL_UPDATES=${ALL_UPDATES//[^0-9]/}
+if (( ${ALL_UPDATES:-0} > 30 )); then
+    add_line "[WARN] Package updates: ${ALL_UPDATES} pending"; set_status "WARN"
+else
+    add_line "[OK]   Package updates: ${ALL_UPDATES:-0} pending"
+fi
+
+# === 8d) Backup freshness ===
+BACKUP_LAST=$(ls -t /var/backups/sharepwd/pgdumpall-*.sql.gz 2>/dev/null | head -1)
+if [[ -n "${BACKUP_LAST}" ]]; then
+    BACKUP_AGE_H=$(( ( $(date +%s) - $(stat -c %Y "${BACKUP_LAST}") ) / 3600 ))
+    BACKUP_SIZE=$(du -h "${BACKUP_LAST}" 2>/dev/null | cut -f1)
+    if (( BACKUP_AGE_H > 48 )); then
+        add_line "[CRIT] Backup: last dump ${BACKUP_AGE_H}h old (${BACKUP_SIZE})"; set_status "CRIT"
+    elif (( BACKUP_AGE_H > 26 )); then
+        add_line "[WARN] Backup: last dump ${BACKUP_AGE_H}h old (${BACKUP_SIZE})"; set_status "WARN"
+    else
+        add_line "[OK]   Backup: last dump ${BACKUP_AGE_H}h old (${BACKUP_SIZE})"
+    fi
+else
+    add_line "[CRIT] Backup: no dump found in /var/backups/sharepwd"; set_status "CRIT"
+fi
+
+# === 8e) Nginx log shipper (feeds the fail2ban HTTP jails) ===
+if systemctl is-active --quiet sharepwd-nginx-log; then
+    add_line "[OK]   Nginx log shipper: active"
+else
+    add_line "[CRIT] Nginx log shipper: inactive (HTTP jails are blind)"; set_status "CRIT"
 fi
 
 # === 9) Detail sections ===
